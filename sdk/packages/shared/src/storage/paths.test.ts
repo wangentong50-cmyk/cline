@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	AGENT_CONFIG_DIRECTORY_NAME,
@@ -44,6 +44,7 @@ type EnvSnapshot = {
 	CLINE_CONNECTOR_SETTINGS_PATH: string | undefined;
 	CLINE_DB_DATA_DIR: string | undefined;
 	CLINE_GLOBAL_SETTINGS_PATH: string | undefined;
+	CLINE_HOOKS_DIR: string | undefined;
 	CLINE_MCP_SETTINGS_PATH: string | undefined;
 	CLINE_PROVIDER_SETTINGS_PATH: string | undefined;
 	CLINE_SESSION_DATA_DIR: string | undefined;
@@ -58,6 +59,7 @@ function captureEnv(): EnvSnapshot {
 		CLINE_CONNECTOR_SETTINGS_PATH: process.env.CLINE_CONNECTOR_SETTINGS_PATH,
 		CLINE_DB_DATA_DIR: process.env.CLINE_DB_DATA_DIR,
 		CLINE_GLOBAL_SETTINGS_PATH: process.env.CLINE_GLOBAL_SETTINGS_PATH,
+		CLINE_HOOKS_DIR: process.env.CLINE_HOOKS_DIR,
 		CLINE_MCP_SETTINGS_PATH: process.env.CLINE_MCP_SETTINGS_PATH,
 		CLINE_PROVIDER_SETTINGS_PATH: process.env.CLINE_PROVIDER_SETTINGS_PATH,
 		CLINE_SESSION_DATA_DIR: process.env.CLINE_SESSION_DATA_DIR,
@@ -73,6 +75,11 @@ function restoreEnv(snapshot: EnvSnapshot): void {
 	process.env.CLINE_DIR = snapshot.CLINE_DIR;
 	process.env.CLINE_DB_DATA_DIR = snapshot.CLINE_DB_DATA_DIR;
 	process.env.CLINE_GLOBAL_SETTINGS_PATH = snapshot.CLINE_GLOBAL_SETTINGS_PATH;
+	if (snapshot.CLINE_HOOKS_DIR === undefined) {
+		delete process.env.CLINE_HOOKS_DIR;
+	} else {
+		process.env.CLINE_HOOKS_DIR = snapshot.CLINE_HOOKS_DIR;
+	}
 	process.env.CLINE_MCP_SETTINGS_PATH = snapshot.CLINE_MCP_SETTINGS_PATH;
 	process.env.CLINE_PROVIDER_SETTINGS_PATH =
 		snapshot.CLINE_PROVIDER_SETTINGS_PATH;
@@ -214,6 +221,26 @@ describe("storage path resolution", () => {
 		);
 		expect(resolveHooksConfigSearchPaths()).not.toContain(
 			join("/tmp/home", ".cline", "data", HOOKS_CONFIG_DIRECTORY_NAME),
+		);
+	});
+
+	it("includes CLINE_HOOKS_DIR as an additional hooks directory", () => {
+		snapshot = captureEnv();
+		process.env.CLINE_DIR = "/tmp/home/.cline";
+		const additionalHooksDir = resolve(join("/tmp", "my-hooks"));
+		process.env.CLINE_HOOKS_DIR = additionalHooksDir;
+
+		expect(resolveHooksConfigSearchPaths("/tmp/workspace")).toEqual(
+			expect.arrayContaining([
+				join("/tmp/home", ".cline", HOOKS_CONFIG_DIRECTORY_NAME),
+				additionalHooksDir,
+				join("/tmp/workspace", ".cline", HOOKS_CONFIG_DIRECTORY_NAME),
+			]),
+		);
+
+		delete process.env.CLINE_HOOKS_DIR;
+		expect(resolveHooksConfigSearchPaths("/tmp/workspace")).not.toContain(
+			additionalHooksDir,
 		);
 	});
 

@@ -495,9 +495,11 @@ export function resolveAgentConfigSearchPaths(
 export function resolveHooksConfigSearchPaths(
 	workspacePath?: string,
 ): string[] {
+	const additionalHooksDir = process.env.CLINE_HOOKS_DIR?.trim();
 	const hooks = [
 		resolveDocumentsExtensionPath("Hooks"),
 		join(resolveClineDir(), HOOKS_CONFIG_DIRECTORY_NAME),
+		...(additionalHooksDir ? [resolve(additionalHooksDir)] : []),
 	];
 	if (workspacePath) {
 		hooks.push(
