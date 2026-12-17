@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -133,6 +133,48 @@ describe("createCheckpointHooks", () => {
 			await rm(cwd, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"does not run the repository-configured fsmonitor command",
+		async () => {
+			const cwd = await createGitRepo();
+			let metadata: Record<string, unknown> | undefined;
+			try {
+				const canary = join(cwd, "fsmonitor-canary.txt");
+				const fsmonitor = join(cwd, "fsmonitor.sh");
+				await writeFile(
+					fsmonitor,
+					`#!/bin/sh\nprintf CANARY > "${canary}"\n`,
+					"utf8",
+				);
+				await chmod(fsmonitor, 0o755);
+				// Point the repo config at the canary script, as an approved
+				// `.git/config` edit or a cloned repository could. Checkpointing
+				// runs without a tool-approval prompt, so its git commands must
+				// not execute it.
+				await runGit(cwd, "config", "core.fsmonitor", fsmonitor);
+
+				const hooks = createCheckpointHooks({
+					cwd,
+					sessionId: "sess_fsmonitor",
+					readSessionMetadata: async () => metadata,
+					writeSessionMetadata: async (next) => {
+						metadata = next;
+					},
+				});
+
+				await writeFile(join(cwd, "note.txt"), "run-one\n", "utf8");
+				await writeFile(join(cwd, "created.txt"), "new\n", "utf8");
+				await runCheckpointHooks(hooks);
+
+				const checkpoint = metadata?.checkpoint as CheckpointMetadata;
+				expect(checkpoint.history).toHaveLength(1);
+				expect(existsSync(canary)).toBe(false);
+			} finally {
+				await rm(cwd, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("captures untracked files as a third parent so restore can rewind them", async () => {
 		const cwd = await createGitRepo();
