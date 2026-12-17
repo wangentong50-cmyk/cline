@@ -153,13 +153,27 @@ function readCheckpointMetadata(
 	};
 }
 
+/**
+ * Config pinned for every checkpoint git command. Checkpointing runs
+ * automatically, without a tool-approval prompt, so it must never execute
+ * commands named by the repository's own config: `core.fsmonitor` names a
+ * program git runs while loading the index, so an approved `.git/config`
+ * edit (or a cloned repository) could otherwise run code on the next
+ * checkpoint without the user approving any command.
+ */
+const CHECKPOINT_GIT_CONFIG = ["-c", "core.fsmonitor=false"];
+
 async function runGit(
 	cwd: string,
 	args: string[],
 ): Promise<{ stdout: string; stderr: string }> {
-	const result = await execFile("git", ["-C", cwd, ...args], {
-		windowsHide: true,
-	});
+	const result = await execFile(
+		"git",
+		["-C", cwd, ...CHECKPOINT_GIT_CONFIG, ...args],
+		{
+			windowsHide: true,
+		},
+	);
 	return {
 		stdout: result.stdout.trim(),
 		stderr: result.stderr.trim(),
@@ -177,6 +191,7 @@ async function runGit(
  * files for our private index into the user's `.git`.
  */
 const SCRATCH_INDEX_GIT_CONFIG = [
+	...CHECKPOINT_GIT_CONFIG,
 	"-c",
 	"core.ignorestat=false",
 	"-c",
@@ -252,7 +267,15 @@ async function createUntrackedParentCommit(
 ): Promise<string | undefined> {
 	const listing = await execFile(
 		"git",
-		["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z"],
+		[
+			"-C",
+			cwd,
+			...CHECKPOINT_GIT_CONFIG,
+			"ls-files",
+			"--others",
+			"--exclude-standard",
+			"-z",
+		],
 		{ windowsHide: true, maxBuffer: LS_FILES_MAX_BUFFER },
 	);
 	const untrackedFiles = listing.stdout.split("\0").filter(Boolean);
