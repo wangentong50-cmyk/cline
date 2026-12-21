@@ -56,7 +56,35 @@ declare global {
 	var __clinePluginHost: ClinePluginHost | undefined;
 }
 
-const DEFAULT_SHELL = process.env.SHELL || "/bin/zsh";
+function resolveDefaultShell(
+	platform: string = process.platform,
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	if (env.SHELL) {
+		return env.SHELL;
+	}
+	// SHELL is typically unset on Windows, where /bin/zsh does not exist and
+	// generated commands are PowerShell, so default to PowerShell there.
+	return platform === "win32" ? "powershell.exe" : "/bin/zsh";
+}
+
+function shellArgs(shell: string, command: string): string[] {
+	const name = shell.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+	if (
+		name === "pwsh" ||
+		name === "pwsh.exe" ||
+		name === "powershell" ||
+		name === "powershell.exe"
+	) {
+		return ["-NoProfile", "-NonInteractive", "-Command", command];
+	}
+	if (name === "cmd" || name === "cmd.exe") {
+		return ["/d", "/s", "/c", command];
+	}
+	return ["-lc", command];
+}
+
+const DEFAULT_SHELL = resolveDefaultShell();
 const CLINE_DATA_DIR =
 	process.env.CLINE_DATA_DIR || join(homedir(), ".cline", "data");
 const JOBS_DIR = join(CLINE_DATA_DIR, "plugins", "background-shell", "jobs");
@@ -188,7 +216,7 @@ function startCommand(
 	const outPath = stdoutPath(jobId);
 	const errPath = stderrPath(jobId);
 
-	const child = spawn(shell, ["-lc", command], {
+	const child = spawn(shell, shellArgs(shell, command), {
 		cwd,
 		detached: true,
 		stdio: ["ignore", "pipe", "pipe"],
@@ -219,34 +247,39 @@ function startCommand(
 	child.stderr?.on("data", (chunk) => {
 		appendFileSync(errPath, chunk);
 	});
-	child.on("error", (error) => {
-		const current = readJob(jobId);
-		const updated = {
-			...current,
-			status: /** @type {JobStatus} */ ("failed"),
-			completedAt: new Date().toISOString(),
-			exitCode: null,
-			signal: null,
-		};
-		appendFileSync(errPath, `${error.message}\n`);
+	// A spawn failure fires both "error" and "close"; finalize (and notify)
+	// only once so the same job does not report failure twice.
+	let finalized = false;
+	const finalize = (updated: JobRecord) => {
+		if (finalized) {
+			return;
+		}
+		finalized = true;
 		writeJob(updated);
 		if (updated.notifyParent) {
 			emitSteer(updated.sessionId, formatCompletionMessage(updated));
 		}
+	};
+	child.on("error", (error) => {
+		const current = readJob(jobId);
+		appendFileSync(errPath, `${error.message}\n`);
+		finalize({
+			...current,
+			status: "failed",
+			completedAt: new Date().toISOString(),
+			exitCode: (error as NodeJS.ErrnoException).errno ?? null,
+			signal: null,
+		});
 	});
 	child.on("close", (code, signal) => {
 		const current = readJob(jobId);
-		const updated = {
+		finalize({
 			...current,
-			status: /** @type {JobStatus} */ (code === 0 ? "completed" : "failed"),
+			status: code === 0 ? "completed" : "failed",
 			completedAt: new Date().toISOString(),
 			exitCode: code,
 			signal,
-		};
-		writeJob(updated);
-		if (updated.notifyParent) {
-			emitSteer(updated.sessionId, formatCompletionMessage(updated));
-		}
+		});
 	});
 	child.unref();
 
