@@ -854,6 +854,10 @@ export async function runCli(): Promise<void> {
 		// avoid accidental auto-approval in ACP mode.
 		await runAcpMode({
 			autoApproveTools: args.autoApproveOverride === true,
+			// Explicit `--compaction` only; when unset the ACP config
+			// builder applies the same enabled-by-default compaction
+			// as the normal CLI path.
+			compactionMode: args.compactionMode,
 			// Only an explicit `--thinking` applies here: an ACP session picks its
 			// provider later, so there are no persisted provider settings to read.
 			reasoning: resolveCliReasoning({
