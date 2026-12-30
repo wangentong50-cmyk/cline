@@ -605,11 +605,18 @@ export function createAgentTeamsTools(
 			execute: async (input) => {
 				const validatedInput = validateWithZod(TeamAwaitRunsInputSchema, input);
 				if (validatedInput.runId) {
-					const run = await options.runtime.awaitRun(validatedInput.runId);
+					const run = await options.runtime.awaitRun(
+						validatedInput.runId,
+						undefined,
+						options.requesterId,
+					);
 					assertAwaitedRunSucceeded(run);
 					return validateWithZod(TeamRunToolSummarySchema, summarizeRun(run));
 				}
-				const runs = await options.runtime.awaitAllRuns();
+				const runs = await options.runtime.awaitAllRuns(
+					undefined,
+					options.requesterId,
+				);
 				const failedRuns = runs.filter((run) =>
 					["failed", "cancelled", "interrupted"].includes(run.status),
 				);

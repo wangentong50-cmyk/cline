@@ -606,6 +606,11 @@ export class AgentTeamsRuntime {
 	> = new Map();
 	private dirty: TeamDirtySet = createDirtySet();
 	private readonly runQueue: string[] = [];
+	// Teammates currently blocked in team_await_runs, by agentId. A waiting
+	// teammate makes no progress, so it must not hold a run slot: otherwise
+	// waiters can occupy every slot while the runs they wait for stay
+	// queued and the team deadlocks (#16288).
+	private readonly waitingCountsByAgentId: Map<string, number> = new Map();
 	private queuedRunDispatchTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly outcomes: Map<string, TeamOutcome> = new Map();
 	private readonly outcomeFragments: Map<string, TeamOutcomeFragment> =
@@ -1282,13 +1287,54 @@ export class AgentTeamsRuntime {
 	}
 
 	private countActiveRuns(): number {
-		let count = 0;
+		const runningByAgentId = new Map<string, number>();
 		for (const run of this.runs.values()) {
 			if (run.status === "running") {
-				count++;
+				runningByAgentId.set(
+					run.agentId,
+					(runningByAgentId.get(run.agentId) ?? 0) + 1,
+				);
 			}
 		}
+		let count = 0;
+		for (const [agentId, running] of runningByAgentId) {
+			// Runs whose agent is blocked in team_await_runs do not count
+			// against the concurrency limit. Cap the deduction at the
+			// agent's running runs so a waiter without a run of its own
+			// (e.g. the lead) frees nothing.
+			const waiting = this.waitingCountsByAgentId.get(agentId) ?? 0;
+			count += running - Math.min(waiting, running);
+		}
 		return count;
+	}
+
+	/**
+	 * Run `wait` with `waiterAgentId` marked as blocked in team_await_runs,
+	 * releasing its run slot and dispatching queued runs meanwhile.
+	 */
+	private async withRunSlotReleased<T>(
+		waiterAgentId: string | undefined,
+		wait: () => Promise<T>,
+	): Promise<T> {
+		if (!waiterAgentId) {
+			return wait();
+		}
+		this.waitingCountsByAgentId.set(
+			waiterAgentId,
+			(this.waitingCountsByAgentId.get(waiterAgentId) ?? 0) + 1,
+		);
+		try {
+			this.dispatchQueuedRuns();
+			return await wait();
+		} finally {
+			const remaining =
+				(this.waitingCountsByAgentId.get(waiterAgentId) ?? 1) - 1;
+			if (remaining > 0) {
+				this.waitingCountsByAgentId.set(waiterAgentId, remaining);
+			} else {
+				this.waitingCountsByAgentId.delete(waiterAgentId);
+			}
+		}
 	}
 
 	private async executeQueuedRun(
@@ -1400,26 +1446,37 @@ export class AgentTeamsRuntime {
 		return run ? { ...run } : undefined;
 	}
 
-	async awaitRun(runId: string, pollIntervalMs = 250): Promise<TeamRunRecord> {
+	async awaitRun(
+		runId: string,
+		pollIntervalMs = 250,
+		waiterAgentId?: string,
+	): Promise<TeamRunRecord> {
 		const run = this.runs.get(runId);
 		if (!run) {
 			throw new Error(`Run "${runId}" was not found`);
 		}
-		while (run.status === "queued" || run.status === "running") {
-			await sleep(pollIntervalMs);
-		}
-		return { ...run };
+		return this.withRunSlotReleased(waiterAgentId, async () => {
+			while (run.status === "queued" || run.status === "running") {
+				await sleep(pollIntervalMs);
+			}
+			return { ...run };
+		});
 	}
 
-	async awaitAllRuns(pollIntervalMs = 250): Promise<TeamRunRecord[]> {
-		while (
-			Array.from(this.runs.values()).some((run) =>
-				["queued", "running"].includes(run.status),
-			)
-		) {
-			await sleep(pollIntervalMs);
-		}
-		return this.listRuns();
+	async awaitAllRuns(
+		pollIntervalMs = 250,
+		waiterAgentId?: string,
+	): Promise<TeamRunRecord[]> {
+		return this.withRunSlotReleased(waiterAgentId, async () => {
+			while (
+				Array.from(this.runs.values()).some((run) =>
+					["queued", "running"].includes(run.status),
+				)
+			) {
+				await sleep(pollIntervalMs);
+			}
+			return this.listRuns();
+		});
 	}
 
 	/**

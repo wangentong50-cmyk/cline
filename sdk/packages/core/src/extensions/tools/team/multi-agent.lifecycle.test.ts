@@ -447,6 +447,68 @@ describe("AgentTeamsRuntime teammate lifecycle events", () => {
 		);
 	});
 
+	it("dispatches a queued run while a running teammate waits in team_await_runs", async () => {
+		// Regression test for #16288: with the default two run slots held by
+		// teammates blocked in team_await_runs, the runs they wait for stayed
+		// queued forever. A waiting teammate must not hold a run slot.
+		const resolvers = new Map<string, (result: AgentResult) => void>();
+		for (const agentId of ["teammate-a", "teammate-b", "teammate-c"]) {
+			mockNextSessionRuntime({
+				run: vi.fn(
+					() =>
+						new Promise<AgentResult>((resolve) => {
+							resolvers.set(agentId, resolve);
+						}),
+				),
+				getAgentId: vi.fn(() => agentId),
+			});
+		}
+		const runtime = new AgentTeamsRuntime({
+			teamName: "test-team",
+			maxConcurrentRuns: 2,
+		});
+		spawnTestTeammate(runtime, "teammate-a");
+		spawnTestTeammate(runtime, "teammate-b");
+		spawnTestTeammate(runtime, "teammate-c");
+
+		const runA = runtime.startTeammateRun("teammate-a", "delegate and wait");
+		const runB = runtime.startTeammateRun("teammate-b", "delegate and wait");
+		const runC = runtime.startTeammateRun("teammate-c", "waited-for work");
+		await vi.waitFor(() => {
+			expect(runtime.getRun(runA.id)?.status).toBe("running");
+			expect(runtime.getRun(runB.id)?.status).toBe("running");
+			expect(runtime.getRun(runC.id)?.status).toBe("queued");
+		});
+
+		// teammate-a blocks in team_await_runs waiting for runC; its slot
+		// must be released so runC can start.
+		const awaited = runtime.awaitRun(runC.id, 1, "teammate-a");
+		await vi.waitFor(() => {
+			expect(runtime.getRun(runC.id)?.status).toBe("running");
+		});
+
+		resolvers.get("teammate-c")?.({
+			...createAbortedResult(),
+			text: "done",
+			finishReason: "completed",
+		});
+		await expect(awaited).resolves.toEqual(
+			expect.objectContaining({ id: runC.id, status: "completed" }),
+		);
+
+		resolvers.get("teammate-a")?.({
+			...createAbortedResult(),
+			text: "done",
+			finishReason: "completed",
+		});
+		resolvers.get("teammate-b")?.({
+			...createAbortedResult(),
+			text: "done",
+			finishReason: "completed",
+		});
+		await runtime.awaitAllRuns(1);
+	});
+
 	it("does not inherit stale abort state on a replacement async run", async () => {
 		const events: TeamEvent[] = [];
 		let busy = false;
